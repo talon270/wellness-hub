@@ -114,6 +114,16 @@
   var EVIDENCE_SESSIONS = 2;
   var READY_EFFORTS = ["easy", "moderate"];
 
+  /* Step back needs more than a falling total: one rep less a session is
+     noise. Totals fall twice AND the latest isn't at the top on every set AND
+     either the latest total is at least this share below the best of the
+     three, or a set fell below the bottom of the range. */
+  var REDUCE_MIN_DROP = 0.10;
+
+  /* Both evidence sessions at this multiple of the top on every set (20 reps
+     on a 6–12 range) offer two steps instead of one. */
+  var DOUBLE_STEP_AT = 1.5;
+
   /* Recovery block (plan D3). Product choices, not validated thresholds: a
      week, sets x 0.6 rounded with a floor of 1 (3 -> 2), and it is offered
      after two slots read Reduce within a week, or after a sharp flag. */
@@ -287,7 +297,9 @@
   x("dip_3",           "dip", "main", "reps", BAR,   [], ["dip_4"]);
   x("dip_4", "dip", "skill", "reps", BAR, ["dip_5"]);
   x("dip_5", "dip", "skill", "reps", ["rings"], ["dip_6"]);
-  x("dip_6", "dip", "skill", "loaded", DB, [], [], { loadMode: "total" });
+  /* Weighted on the same bars as the dips before it: a weight alone isn't a
+     place to dip. */
+  x("dip_6", "dip", "skill", "loaded", ["pullupBar", ["dumbbells", "kettlebells"]], [], [], { loadMode: "total" });
 
   /* --------------------------------------------------------------------------
      5) PAIN SUBSTITUTIONS
@@ -349,6 +361,7 @@
     HOLD_RANGES: HOLD_RANGES, SKILL_ATTEMPTS: SKILL_ATTEMPTS,
     SKILL_STANDARD_SEC: SKILL_STANDARD_SEC, LOAD_STEP_KG: LOAD_STEP_KG,
     EVIDENCE_SESSIONS: EVIDENCE_SESSIONS, READY_EFFORTS: READY_EFFORTS,
+    REDUCE_MIN_DROP: REDUCE_MIN_DROP, DOUBLE_STEP_AT: DOUBLE_STEP_AT,
     RECOVERY_BLOCK: RECOVERY_BLOCK,
     SETUPS: SETUPS, SLOTS: SLOTS, EXERCISES: EXERCISES,
     SUBSTITUTION_IDS: SUBSTITUTION_IDS, rangeFor: rangeFor

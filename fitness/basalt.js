@@ -223,7 +223,9 @@
          slots       slot name -> { exerciseId, setup, sets, range, unit,
                      acceptedAt, why }: the one prescription each slot trains
          decisions   "exerciseId|sessionId" -> { choice, at }: your Step up /
-                     Repeat answer to the evidence ending at that session
+                     Repeat answer to the evidence ending at that session.
+                     A double step adds `steps: 2`; "Set slot to X kg" is
+                     { choice: "load", kg, at } (engine.decide)
          assessment  null until the Stage 2 onboarding records one
          Sessions copy the prescription onto each exercise as `rx` from v4 on;
          a session without `rx` is never evidence (fitness/training.js). */
@@ -1776,7 +1778,7 @@
     readiness:"Advance at 8 controlled reps with a turned-out lockout.",
     injury:"The instability is the point — but back off if the shoulders feel unstable." });
 
-  def({ id:"dip_6", pattern:"dip", name:"Weighted Dip", level:6, era:1, mode:"reps", unit:"reps", equipment:["dumbbells"],
+  def({ id:"dip_6", pattern:"dip", name:"Weighted Dip", level:6, era:1, mode:"reps", unit:"reps", equipment:["pullupBar","dumbbells","kettlebells"],
     cues:["Add load via a dip belt or a dumbbell held between the feet.","Keep the same strict parallel-bar mechanics.","Lower under full control with the added weight.","Press to a complete lockout each rep."],
     mistakes:["Reducing depth to manage the load.","Swinging the legs/weight for momentum."],
     readiness:"Mastery: progress load while keeping 6–8 strict reps.",
@@ -2310,12 +2312,12 @@
      antagonist the day is otherwise missing. Every added pattern already has
      a complete tier ladder in DB, so this adds no new exercise content.
 
-     The added movement is marked `accessory: true` and is deliberately
-     EXCLUDED from tier progression and rep-target adaptation, exactly as
-     era-2 accessories already are. Without that, three sets of accessory
-     pull on push day would advance your real pull ladder and move your real
-     pull rep target — you would be levelling a pattern from support work
-     while never doing a dedicated session for it. */
+     The added movement is marked `accessory: true` (a badge in the preview)
+     and carries its slot's `rx`, so it IS evidence for that slot's step
+     (PROGRESS-workout-progression.md, W8): it is the same exercise at the
+     same prescription, done the same way. Nothing changes on its own — a
+     step is offered and still needs your yes. Its set count is the base
+     one, so it compares with the slot's own sessions. */
   var DAY_ACCESSORY = {
     push: "pull",       // antagonist balance for a push-dominant day
     pull: "push",
@@ -2837,18 +2839,34 @@
        new evidence asks again. Taking a step replaces the slot's prescription
        with a stamped one, and a numbered ladder movement moves the old tier
        level with it — the only way a level changes now that points are off.
+       "step2" takes both steps of a double offer (F9), stored as a "step"
+       with `steps: 2`. "load" answers an off-load reading (F1): the slot keeps
+       everything but its load, which becomes the weight you logged, stored
+       as { choice: "load", kg, at }.
        Returns the new slot prescription, the unchanged one, or null. */
     decide: function (slot, choice) {
       var s = App.getState(), rec = engine.recommendFor(slot);
-      /* Nothing to answer, or "step" with no step on offer: write nothing. */
-      if (!rec || !rec.key || (choice === "step" && !rec.step)) return null;
-      /* Nothing rises inside a recovery block (D3). Stepping back is allowed. */
+      /* Nothing to answer, or a step with no step on offer: write nothing. */
+      if (!rec || !rec.key || (choice === "step" && !rec.step) || (choice === "step2" && !rec.double) ||
+          (choice === "load" && rec.why !== "off-load")) return null;
+      /* Nothing rises inside a recovery block (D3). Stepping back is allowed,
+         and so is setting the load you actually lifted. */
       /* Today, not the logging date: the choice is made now (R3-4). */
-      if (choice === "step" && rec.action === "ready" && engine.recoveryOn(lib.today())) return null;
+      if ((choice === "step" || choice === "step2") && rec.action === "ready" && engine.recoveryOn(lib.today())) return null;
       var at = lib.iso(), from = s.training.slots[slot];
-      s.training.decisions[rec.key] = { choice: choice, at: at };
-      if (choice === "step" && rec.step) {
-        var rx = rec.step.rx, name = (DB.getExercise(from.exerciseId) || {}).name || from.exerciseId;
+      if (choice === "load") {
+        var kept = JSON.parse(JSON.stringify(from));
+        kept.setup.loadKg = rec.loggedKg;
+        kept.acceptedAt = at;
+        kept.why = "set to the weight you logged";
+        s.training.decisions[rec.key] = { choice: "load", kg: rec.loggedKg, at: at };
+        s.training.slots[slot] = kept;
+        App.saveState();
+        return kept;
+      }
+      s.training.decisions[rec.key] = choice === "step2" ? { choice: "step", steps: 2, at: at } : { choice: choice, at: at };
+      if (choice === "step" || choice === "step2") {
+        var rx = (choice === "step2" ? rec.steps[1] : rec.step).rx, name = (DB.getExercise(from.exerciseId) || {}).name || from.exerciseId;
         rx.acceptedAt = at;
         rx.why = (rec.action === "reduce" ? "stepped back from " : "stepped up from ") + name;
         s.training.slots[slot] = rx;
@@ -3055,15 +3073,19 @@
     return window.Training.startOf(id, opt);
   }
 
-  /* The saved copy of a prescription. A loaded movement whose load isn't
-     known yet takes the weight you logged, when every logged set used the
-     same one: otherwise a 10 kg session and a 20 kg one would compare as the
-     same setup. Mixed weights leave it unknown. */
+  /* The saved copy of a prescription. A loaded movement saves the weight you
+     logged, when every logged set used the same one, whatever was
+     prescribed: prescribed 10 kg and lifted at 5 kg is a 5 kg session (F1).
+     Mixed weights save the load as unknown, so a 10 kg session and a 20 kg
+     one never compare as the same setup. With nothing logged, the
+     prescription is saved as it was. */
   function rxAsLogged(ex, sets) {
     var rx = JSON.parse(JSON.stringify(ex.rx));
-    if (rx.setup && rx.setup.loadMode && rx.setup.loadKg == null) {
+    if (rx.setup && rx.setup.loadMode) {
       var kgs = sets.filter(function (st) { return st.reps > 0; }).map(function (st) { return st.weight; });
-      if (kgs.length && kgs[0] > 0 && kgs.every(function (k) { return k === kgs[0]; })) rx.setup.loadKg = kgs[0];
+      if (kgs.length) {
+        rx.setup.loadKg = kgs[0] > 0 && kgs.every(function (k) { return k === kgs[0]; }) ? kgs[0] : null;
+      }
     }
     return rx;
   }
@@ -3096,6 +3118,16 @@
       return Array.isArray(t) ? !t.some(function (u) { return eq[u]; }) : !eq[t];
     }).map(function (t) { return Array.isArray(t) ? t.map(label).join(" or ") : label(t); });
     return miss.join(" and ") || "equipment";
+  }
+
+  /* What a preview or swap badge says you lack, or "" when you own it. Read
+     through Training.owns, so an any-of list ("dumbbells or kettlebells")
+     reads as any-of: EXERCISE_DB's flat list can't say that (F6). An id
+     outside the catalogue (an old draft) falls back to the DB list, all-of. */
+  function gearMissing(id, eq) {
+    if (TD().EXERCISES[id]) return window.Training.owns(eq, id) ? "" : missingGear(id, eq);
+    return ((DB.getExercise(id) || {}).equipment || []).filter(function (t) { return !eq[t]; })
+      .map(function (t) { return EQUIP_LABEL[t] || t; }).join(" and ");
   }
 
   /* The old ladder's level for an exercise: `<pattern>_<n>` is level n; an
@@ -3690,9 +3722,7 @@
       volumeMode: volumeModeOf(s.prefs && s.prefs.volumeMode),
       sessionLength: (s.prefs && s.prefs.sessionLength) || "focused"
     };
-    function previewMissing(ex) {
-      return (ex.equipment || []).filter(function (e) { return !s.equipment[e]; });
-    }
+    function previewMissing(ex) { return gearMissing(ex.id, s.equipment); }
     function renderPreview() {
       /* The preview IS the workout Begin starts: one buildWorkout call whose
          object Begin saves as the draft, so the two can't disagree about a
@@ -3711,7 +3741,7 @@
         '<span class="badge">' + w.exercises.length + ' movements · ~' + estMins + ' min</span></div>' +
         w.exercises.map(function (ex) {
           var missing = previewMissing(ex);
-          var warn = missing.length ? ' <span class="badge badge--warn" style="padding:1px 7px">needs gear</span>' : "";
+          var warn = missing ? ' <span class="badge badge--warn" style="padding:1px 7px">needs gear</span>' : "";
           var ovTag = ex.swapped ? ' <span class="badge badge--secondary" style="padding:1px 7px">swapped</span>' : "";
           /* Marked in the UI as well as in the data — an accessory that
              looked identical to primary work would leave you wondering why
@@ -3837,16 +3867,16 @@
   function openPreviewSwap(slot, chosen, rerender) {
     var s = App.getState();
     var all = engine.slotOptions(slot);
-    function missingFor(ex) { return (ex.equipment || []).filter(function (e) { return !s.equipment[e]; }); }
+    function missingFor(ex) { return gearMissing(ex.id, s.equipment); }
     var defId = ((engine.prescriptionFor(slot) || {}).rx || {}).exerciseId;
     var current = chosen.overrides[slot] || defId;
     var rows = all.map(function (alt) {
       var missing = missingFor(alt);
-      var doable = missing.length === 0;
+      var doable = !missing;
       var isCur = alt.id === current;
       var tag = isCur ? '<span class="badge badge--primary" style="padding:2px 8px">current</span>'
         : (doable ? '<span class="badge badge--success" style="padding:2px 8px">ready</span>'
-                  : '<span class="badge badge--warn" style="padding:2px 8px">needs ' + missing.map(function (m) { return (window.EQUIP_LABEL_GLOBAL && window.EQUIP_LABEL_GLOBAL[m]) || m; }).join(", ") + '</span>');
+                  : '<span class="badge badge--warn" style="padding:2px 8px">needs ' + esc(missing) + '</span>');
       return '<button class="swap-opt' + (isCur ? " is-current" : "") + (doable ? "" : " is-locked") + '" data-pvswapto="' + alt.id + '" type="button">' +
         '<span class="swap-opt__lvl">' + swapLevel(alt) + '</span>' +
         '<span class="swap-opt__main"><span class="swap-opt__name">' + App.util.escapeHtml(alt.name) + '</span>' +
@@ -4260,11 +4290,7 @@
     kettlebells: "kettlebells", rings: "rings"
   };
   window.EQUIP_LABEL_GLOBAL = EQUIP_LABEL;
-  function equipNeeded(ex) {
-    var s = App.getState();
-    var missing = (ex.equipment || []).filter(function (e) { return !s.equipment[e]; });
-    return missing;
-  }
+  function equipNeeded(ex) { return gearMissing(ex.id, App.getState().equipment); }
   function openSwapPanel(i, w) {
     var ex = w.exercises[i];
     var panel = document.getElementById("swap-panel-" + i);
@@ -4279,11 +4305,11 @@
 
     var rows = all.map(function (alt) {
       var missing = equipNeeded(alt);
-      var doable = missing.length === 0;
+      var doable = !missing;
       var isCurrent = alt.id === ex.id;
       var tag = isCurrent ? '<span class="badge badge--primary" style="padding:2px 8px">current</span>'
         : (doable ? '<span class="badge badge--success" style="padding:2px 8px">ready</span>'
-                  : '<span class="badge badge--warn" style="padding:2px 8px">needs ' + missing.map(function (m) { return EQUIP_LABEL[m] || m; }).join(", ") + '</span>');
+                  : '<span class="badge badge--warn" style="padding:2px 8px">needs ' + esc(missing) + '</span>');
       return '<button class="swap-opt' + (isCurrent ? " is-current" : "") + (doable ? "" : " is-locked") + '" data-swapto="' + i + "|" + alt.id + '" type="button"' + (isCurrent ? " disabled" : "") + '>' +
         '<span class="swap-opt__lvl">' + swapLevel(alt) + '</span>' +
         '<span class="swap-opt__main"><span class="swap-opt__name">' + esc(alt.name) + '</span>' +
@@ -4491,6 +4517,14 @@
     if (step.kind === "movement") return (DB.getExercise(step.rx.exerciseId) || {}).name || step.rx.exerciseId;
     return setupText(step.rx).toLowerCase();
   }
+  /* Where a double step lands, named in full when it leaves `from`'s
+     movement: "Incline Push-up, table height (~75 cm)". */
+  function landText(from, step) {
+    var setup = setupText(step.rx).toLowerCase();
+    if (step.rx.exerciseId === from.exerciseId) return setup;
+    var name = (DB.getExercise(step.rx.exerciseId) || {}).name || step.rx.exerciseId;
+    return name + (setup ? ", " + setup : "");
+  }
   var NUM_WORD = ["no", "one", "two", "three", "four", "five"];
   var EFFORTS = [["easy", "Easy"], ["moderate", "Just right"], ["hard", "Hard"], ["failed", "Failed"], ["unsure", "Not sure"]];
 
@@ -4518,14 +4552,19 @@
   /* The reason line, and the Step / Repeat buttons when there's a step to
      take and you haven't answered this evidence yet. */
   function reasonHtml(rec, rx, slot) {
-    var top = topText(rx), N = TD().EVIDENCE_SESSIONS, line = "", ask = null;
+    var top = topText(rx), N = TD().EVIDENCE_SESSIONS, line = "", asks = [];
     var days = rec.evidence.map(function (e) { return lib.fmtShort(e.day); });
     var stored = App.getState().training.slots[slot] || {};
+    var REPEAT = ["repeat", "Repeat"];
     switch (rec.why) {
       case "ready":
-        line = "Ready: " + top + " on " + days.join(" and ");
+        line = "Ready: " + top + " on " + days.join(" and ") + (rec.double && !rec.decision ? ", far past the top both times" : "");
         if (rec.decision) line += " — you chose to repeat. Your next session asks again.";
-        else if (rec.step) { line += " — step up to " + stepText(rec.step) + "?"; ask = "Step up"; }
+        else if (rec.double) {
+          line += " — step up two, to " + landText(rx, rec.steps[1]) + "?";
+          asks = [["step2", "Step up two"], ["step", "One step"], REPEAT];
+        }
+        else if (rec.step) { line += " — step up to " + stepText(rec.step) + "?"; asks = [["step", "Step up"], REPEAT]; }
         else {
           line += " — the end of this path.";
           if (rec.options.length) line += " Optional next: " + rec.options.map(function (id) { return (DB.getExercise(id) || {}).name || id; }).join(", ") + ", from Swap.";
@@ -4535,7 +4574,15 @@
       case "declining":
         line = "Your totals fell " + rec.evidence.map(function (e) { return e.total; }).join(" → ") + " over your last " + rec.evidence.length + " sessions";
         if (rec.decision) line += " — you chose to repeat. Your next session asks again.";
-        else { line += " — step back to " + stepText(rec.step) + "?"; ask = "Step back"; }
+        else { line += " — step back to " + stepText(rec.step) + "?"; asks = [["step", "Step back"], REPEAT]; }
+        break;
+      case "off-load":
+        /* F1: the latest session was lifted at another weight, so nothing
+           at the slot's load is evidence. Keep it, or take what you lift. */
+        var was = rx.setup.loadKg + " kg", now = rec.loggedKg + " kg";
+        line = "Logged at " + now + ", not " + was + ", on " + days[0];
+        if (rec.decision) line += " — you chose to keep " + was + ". Your next session asks again.";
+        else { line += " — set this slot to " + now + "?"; asks = [["load", "Set slot to " + now], ["repeat", "Keep " + was]]; }
         break;
       case "below-top": line = "Repeat: set " + (rec.belowSet + 1) + " below " + rec.hi + (rx.unit === "sec" ? " s" : ""); break;
       case "one-session": line = "Repeat: " + rec.atTop + " of " + N + " at " + top; break;
@@ -4550,14 +4597,14 @@
     }
     /* Nothing rises inside a recovery block (D3): the evidence stands, the
        offer waits. */
-    if (ask === "Step up" && engine.recoveryOn(lib.today())) {
-      line = line.replace(/ — step up to.*$/, " — the step waits until your recovery block ends.");
-      ask = null;
+    if (rec.action === "ready" && asks.length && engine.recoveryOn(lib.today())) {
+      line = line.replace(/ — step up.*$/, " — the step waits until your recovery block ends.");
+      asks = [];
     }
     return '<p class="text-sm" data-rx-reason style="margin:0">' + esc(line) + '</p>' +
-      (ask ? '<div class="row" style="gap:var(--sp-2);flex-wrap:wrap">' +
-        '<button class="btn btn--primary btn--sm" data-decide="' + slot + '" data-choice="step" type="button">' + ask + '</button>' +
-        '<button class="btn btn--ghost btn--sm" data-decide="' + slot + '" data-choice="repeat" type="button">Repeat</button></div>' : "");
+      (asks.length ? '<div class="row" style="gap:var(--sp-2);flex-wrap:wrap">' + asks.map(function (a, i) {
+        return '<button class="btn ' + (i ? "btn--ghost" : "btn--primary") + ' btn--sm" data-decide="' + slot + '" data-choice="' + a[0] + '" type="button">' + esc(a[1]) + '</button>';
+      }).join("") + '</div>' : "");
   }
 
   /* The card's lines under the exercise name: last comparable sets with
@@ -4589,12 +4636,15 @@
     root.querySelectorAll("[data-decide]").forEach(function (b) {
       b.addEventListener("click", function () {
         var slot = b.dataset.decide, choice = b.dataset.choice;
-        var rec = engine.recommendFor(slot);
+        var rec = engine.recommendFor(slot), from = App.getState().training.slots[slot];
         var next = engine.decide(slot, choice);
         if (!next) return;
-        var msg = choice === "repeat" ? "Repeating " + ((DB.getExercise(next.exerciseId) || {}).name || "") + " — new sessions will ask again."
+        var msg = choice === "repeat" && rec.why === "off-load" ? "Keeping " + from.setup.loadKg + " kg — new sessions will ask again."
+          : choice === "repeat" ? "Repeating " + ((DB.getExercise(next.exerciseId) || {}).name || "") + " — new sessions will ask again."
+          : choice === "load" ? "Slot set to " + rec.loggedKg + " kg."
+          : choice === "step2" ? "Stepped up two, to " + landText(from, rec.steps[1]) + "."
           : (rec.action === "reduce" ? "Stepped back to " : "Stepped up to ") + stepText(rec.step) + ".";
-        if (w && choice === "step") {
+        if (w && choice !== "repeat") {
           var later = false;
           w.exercises.forEach(function (ex) {
             if (ex.slot !== slot || ex.swapped || engine.flagged(ex)) return;
@@ -4842,7 +4892,9 @@
     var rec = engine.recommendFor(slot);
     if (!rec || rx.range[1] == null) return "no number to step up from";
     if (rec.why === "no-load") return "log the weight you use — no load set yet";
-    if (rec.action === "ready") return rec.decision ? "at the top — you chose to repeat" : !rec.step ? "at the top — end of the path" : "ready to step up — see Workout";
+    if (rec.why === "off-load") return rec.decision ? "logged at " + rec.loggedKg + " kg — you chose to keep " + rx.setup.loadKg + " kg"
+      : "logged at " + rec.loggedKg + " kg, not " + rx.setup.loadKg + " kg — see Workout";
+    if (rec.action === "ready") return rec.decision ? "at the top — you chose to repeat" : !rec.step ? "at the top — end of the path" : rec.double ? "ready to step up two — see Workout" : "ready to step up — see Workout";
     if (rec.action === "reduce") return rec.decision ? "totals falling — you chose to repeat" : "totals falling — see Workout";
     if (rec.why === "no-history" && /^your assessment/.test(rx.why || "")) return "unverified — chosen at setup";
     return rec.atTop + " of " + TD().EVIDENCE_SESSIONS + " at " + topText(rx);
@@ -7038,10 +7090,11 @@
       var rx = s.training.slots[slot];
       if (!rx || rx.off) return null;
       var n = window.Training.comparable(all, rx).filter(function (e) { return e.day >= startKey && e.total > 0; }).length;
+      /* A double step is two steps taken. */
       var steps = Object.keys(decisions).filter(function (k) {
         var ex = TDATA.EXERCISES[k.split("|")[0]], d = decisions[k];
         return d.choice === "step" && ex && ex.slot === slot && inPhase(startKey, d.at);
-      }).length;
+      }).reduce(function (n, k) { return n + (decisions[k].steps === 2 ? 2 : 1); }, 0);
       return { slot: slot, rx: rx, comparable: n, steps: steps };
     }).filter(Boolean);
 

@@ -28,13 +28,15 @@ const plain = (x) => JSON.parse(JSON.stringify(x));   // out of the vm's realm
 
 /* -- fixtures ------------------------------------------------------------ */
 let seq = 100;
-/* One session holding one exercise. o: { setup, loadKg, effort, flag,
-   skipped, id, legacy (no rx), sets (rx set count) } */
+/* One session holding one exercise. o: { setup, loadKg, kg (the weight
+   actually logged on every set: the prescribed load unless given, as the app
+   pre-fills it, else 0), effort, flag, skipped, id, legacy (no rx), sets (rx
+   set count) } */
 function sess(day, exId, values, o = {}) {
   const rx = T.startOf(exId, { setup: o.setup, loadKg: o.loadKg });
   if (o.sets) rx.sets = o.sets;
   const ex = {
-    key: exId, sets: values.map((v) => ({ reps: v, weight: 0 })),
+    key: exId, sets: values.map((v) => ({ reps: v, weight: o.kg != null ? o.kg : o.loadKg || 0 })),
     difficulty: "effort" in o ? o.effort : "moderate",
     skipped: !!o.skipped, flag: o.flag ? { bodyPart: o.flag, severity: "moderate" } : null
   };
@@ -255,6 +257,66 @@ check("P4-reduce", () => {
   const H = [mk("2026-09-20", [10, 10, 10]), mk("2026-09-22", [9, 9, 9], true), mk("2026-09-24", [8, 8, 8], true)];
   const r = T.recommend(H, rxOf("push_2"));
   return [r.action === "repeat", `${r.action}, ${r.history.length} comparable of 3`];
+});
+
+/* -- H cases: the Stage 1 fixes (plans/PLAN-fitness-control-and-coverage.md,
+   Part F). Written BEFORE the fixes, so each one FAILs on this tree with the
+   numbers in Part F's "Before" column; H2c is the control and passes on both
+   sides. A case that passes before its fix is a harness defect. ------------- */
+const ready = (r) => `${r.action}/${r.why}`;
+const loadOf = (r) => (r.step && r.step.rx.setup ? r.step.rx.setup.loadKg : null);
+
+check("H1a", () => {
+  /* F1: prescribed at 10 kg, logged at 5 kg, 3 × 12 just right, twice. The
+     weight actually lifted must count: nothing was done at 10 kg. */
+  const rx = rxOf("shoulder_e2_ohp", { loadKg: 10 });
+  const H = [sess("2026-09-24", "shoulder_e2_ohp", TOP, { loadKg: 10, kg: 5 }),
+             sess("2026-09-27", "shoulder_e2_ohp", TOP, { loadKg: 10, kg: 5 })];
+  const r = T.recommend(H, rx, { equipment: ALL });
+  return [r.action === "repeat" && !r.step,
+          `${ready(r)}, ${r.step ? r.step.kind + " to " + loadOf(r) + " kg" : "no step"}, ${r.history.length} comparable of 2 logged at 5 kg against a 10 kg rx`];
+});
+check("H2a", () => {
+  /* F2: every set above the top, but rated hard: effort, not a drop in form. */
+  const H = [sess("2026-09-20", "push_2", [15, 15, 15], { effort: "hard" }),
+             sess("2026-09-22", "push_2", [14, 14, 14], { effort: "hard" }),
+             sess("2026-09-24", "push_2", [13, 13, 13], { effort: "hard" })];
+  const r = T.recommend(H, rxOf("push_2"));
+  return [r.action === "repeat", `${ready(r)}, ${stepOf(r)}, totals ${r.history.map((e) => e.total).join(" → ")}`];
+});
+check("H2b", () => {
+  /* F2: one rep less each session is noise, not a decline. */
+  const H = [sess("2026-09-20", "push_2", [12, 12, 12]), sess("2026-09-22", "push_2", [12, 12, 11]),
+             sess("2026-09-24", "push_2", [12, 11, 11])];
+  const r = T.recommend(H, rxOf("push_2"));
+  return [r.action === "repeat", `${ready(r)}, ${stepOf(r)}, totals ${r.history.map((e) => e.total).join(" → ")}`];
+});
+check("H2c", () => {
+  /* F2's control: a real decline (36 → 29 → 22, sets below the range) still
+     steps back, before and after. */
+  const H = [sess("2026-09-20", "push_2", [12, 12, 12]), sess("2026-09-22", "push_2", [10, 10, 9]),
+             sess("2026-09-24", "push_2", [8, 7, 7])];
+  const r = T.recommend(H, rxOf("push_2"));
+  return [r.action === "reduce" && r.step && r.step.rx.exerciseId === "push_incline",
+          `${ready(r)}, ${stepOf(r)}, totals ${r.history.map((e) => e.total).join(" → ")} (control: passes before and after)`];
+});
+check("H9", () => {
+  /* F9: 20/20/20 rated easy twice on a 6–12 range is at least 1.5× the top: two
+     steps, landing at table height. Read the landing from `steps` when
+     recommend returns the list, else from `step`. */
+  const H = [sess("2026-09-24", "push_1", [20, 20, 20], { effort: "easy" }),
+             sess("2026-09-27", "push_1", [20, 20, 20], { effort: "easy" })];
+  const r = T.recommend(H, rxOf("push_1"));
+  const landing = r.steps && r.steps.length ? r.steps[r.steps.length - 1] : r.step;
+  const lands = landing && landing.rx.exerciseId === "push_incline" ? landing.rx.setup.surface : null;
+  return [r.action === "ready" && r.double === true && lands === "table",
+          `${ready(r)}, double ${r.double}, lands ${landing ? landing.rx.exerciseId + " " + lands : "nowhere"}`];
+});
+check("H5", () => {
+  /* F5: Weighted Dip is done on parallel bars, so dumbbells alone don't own it. */
+  const got = T.owns({ dumbbells: true }, "dip_6");
+  const withBar = T.owns({ dumbbells: true, pullupBar: true }, "dip_6");
+  return [got === false && withBar === true, `dumbbells only → ${got}; dumbbells + bar → ${withBar}`];
 });
 
 console.log(`\n${failed ? failed + " failed" : "all passed"}`);

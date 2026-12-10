@@ -24,6 +24,11 @@ WELLNESS HUB · WORKOUT REGRESSION HARNESS
              across a period close, the rest day after a template switch, the
              step while backfilling inside a block, the Settings copy
 
+  · H1b, H6  the fitness plan's Stage 1 fixes (plans/PLAN-fitness-control-and-
+             coverage.md): the weight you log is the weight that counts, and a
+             swap badge that agrees with what you own. Their Node halves are
+             in tools/check-training.js
+
 Retired in step 2.4 (W8), because Stage 2 removed what they measured; each
 reason is in plans/PROGRESS-workout-progression.md:
   · S10, S11  points: progression no longer pays points (T18 covers "off")
@@ -1061,7 +1066,10 @@ def t22(pw):
 
 @case("T23", "Weighted Dip with no load set: the logged weight sets it; a blank weight never counts")
 def t23(pw):
-    dip6 = lambda v: v["tiers"]["dip"].update(level=6)
+    # Weighted Dip needs bars as well as a weight (F5, W2): the v3 fixture has
+    # no pull-up bar, so this user gets one, or the slot falls back to an
+    # owned unloaded dip and there's no weight to log.
+    dip6 = lambda v: (v["tiers"]["dip"].update(level=6), v["equipment"].update(pullupBar=True))
     r_kg, s_kg, slot_kg, e1, _ = card_after_two(pw, dip6, "push", "dip", kg=10)
     r_bl, s_bl, slot_bl, e2, _ = card_after_two(pw, dip6, "push", "dip")
     dip_kg = [r for r in r_kg if "kg" in r or "Ready" in r]
@@ -1905,6 +1913,68 @@ def t31(pw):
         s.close()
     ok = "phase grade" not in note and "phase report doesn't use it" in note
     return ok, "note '%s'" % note[-80:], errors
+
+
+# --- H1b, H6 · Stage 1 fixes (plans/PLAN-fitness-control-and-coverage.md, Part F) --
+# Written before the fixes: each FAILs on the tree it was written against, with
+# the numbers in Part F's "Before" column. The Node halves (H1a, H2a-c, H5, H9)
+# are in tools/check-training.js.
+@case("H1b", "Seeded 10 kg slot, 5 kg logged by clicks: the saved rx load (F1)")
+def h1b(pw):
+    s = Session(pw, now=ist(2026, 10, 1, 12, 0))
+    try:
+        onboard(s)
+        s.ev("""() => { const st = App.getState();
+            st.equipment.dumbbells = true;
+            st.training.slots.shoulder = Training.startOf('shoulder_e2_ohp',
+                { loadKg: 10, goal: st.profile.goal, at: new Date().toISOString(), why: 'fixture' });
+            App.saveState(); }""")
+        open_today(s)
+        pick_day(s, "push")
+        s.pg.click("#begin-session")
+        s.pg.wait_for_timeout(300)
+        i = next((n for n, ex in enumerate(draft(s)["exercises"]) if ex.get("slot") == "shoulder"), None)
+        if i is None:
+            raise RuntimeError("the push day has no shoulder exercise")
+        for j in range(len(draft(s)["exercises"][i]["sets"])):
+            log_set(s, i, j, 12)
+            wt = s.pg.locator('[data-wt="%d-%d"] input' % (i, j)).first
+            wt.fill("5")
+            wt.press("Tab")
+        s.pg.click('[data-diff="%d"][data-d="moderate"]' % i)
+        complete(s)
+        ex = next((e for e in last_session(s)["exercises"]
+                   if (e.get("rx") or {}).get("exerciseId") == "shoulder_e2_ohp"), None)
+        if ex is None:
+            raise RuntimeError("the saved session has no Dumbbell Overhead Press with an rx")
+        weights = [st.get("weight") for st in ex["sets"]]
+        if weights != [5] * len(weights):
+            raise RuntimeError("the clicks did not log 5 kg on every set: %s" % weights)
+        load = ex["rx"]["setup"].get("loadKg")
+        return load == 5, "logged %s kg on every set; saved rx load %s kg (prescribed 10)" % (weights[0], load), s.errors
+    finally:
+        s.close()
+
+
+@case("H6", "Dumbbells only: Goblet Squat's swap badge (F6)")
+def h6(pw):
+    s = Session(pw, now=ist(2026, 10, 1, 12, 0))
+    try:
+        onboard(s)
+        s.ev("""() => { const st = App.getState();
+            Object.keys(st.equipment).forEach(k => { st.equipment[k] = false; });
+            st.equipment.dumbbells = true; App.saveState(); }""")
+        open_today(s)
+        pick_day(s, "legs")
+        s.pg.click('[data-pvswap="squat"]')
+        s.pg.wait_for_timeout(300)
+        row = s.pg.locator('[data-pvswapto="squat_e2_goblet"]')
+        if not row.count():
+            raise RuntimeError("Goblet Squat is not in the squat swap list")
+        badge = row.locator(".badge").first.inner_text().strip()
+        return badge.lower() == "ready", "Goblet Squat's badge reads '%s' (dumbbells owned, no kettlebells)" % badge, s.errors
+    finally:
+        s.close()
 
 
 def main() -> int:
