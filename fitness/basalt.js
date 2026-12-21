@@ -254,7 +254,11 @@
 
       /* — Prescriptions (v4, plans/PLAN-workout-progression.md C1, C2, C6) —
          slots       slot name -> { exerciseId, setup, sets, range, unit,
-                     acceptedAt, why }: the one prescription each slot trains
+                     acceptedAt, since, why }: the one prescription each slot
+                     trains. `since` (2026-11-14, optional, no migration:
+                     absent means no limit) is when a step started it; only
+                     sessions saved after it are evidence. A choice doesn't
+                     set it: old sessions still show you can do the movement
          decisions   "exerciseId|sessionId" -> { choice, at }: your Step up /
                      Repeat answer to the evidence ending at that session.
                      A double step adds `steps: 2`; "Set slot to X kg" is
@@ -1682,6 +1686,23 @@
     // Still not onboarded on this machine either: nothing arrived that
     // should replace the onboarding overlay currently on screen.
   }
+
+  /* Another tab saved: adopt its copy, the same way as a sync merge. A stale
+     tab otherwise writes its whole old object over the other's new entries —
+     measured: a workout logged in each of two tabs, and 1 was stored. While
+     an input in the app has focus, the data is adopted but the repaint is
+     skipped, so a half-typed set isn't wiped; the screen catches up on its
+     next render. Committed sets are already in the draft, a separate key. */
+  window.addEventListener("storage", function (e) {
+    if (e.key !== STORAGE_KEY || e.newValue == null) return;
+    var f = document.activeElement;
+    if (f && f.matches("input, textarea, select") && document.getElementById("app").contains(f)) {
+      load();
+      renderReadOnlyBanner();
+    } else {
+      reloadFromRemote();
+    }
+  });
 
   /* ----------------------------------------------------------------------
      PUBLIC NAMESPACE
@@ -3420,7 +3441,9 @@
       if (choice === "step" || choice === "step2" || choice === "option") {
         var rx = (choice === "option" ? option : choice === "step2" ? rec.steps[1] : rec.step).rx;
         var name = (DB.getExercise(from.exerciseId) || {}).name || from.exerciseId;
-        rx.acceptedAt = at;
+        /* `since` starts the evidence (training.js sinceStart): stepping back
+           to a rung you trained before must not count its old sessions. */
+        rx.acceptedAt = at; rx.since = at;
         rx.why = (choice === "option" ? "stepped into it from " : rec.action === "reduce" ? "stepped back from " : "stepped up from ") + name;
         /* Hold is the slot's, not the movement's: it stays on through a step back. */
         if (from.hold) rx.hold = true;
@@ -4762,7 +4785,11 @@
               '<span class="vol-mode-btn__desc">' + m.desc + '</span>' +
             '</button>';
           }).join("") +
-        '</div></div>' +
+        /* The limit, where you pick the mode (review RV4): +1 set is a saved
+           preference, and its sessions are never evidence for the 3-set
+           prescription. One full-width line, not the button's text, which
+           at 390 px made the button 218 px tall. */
+        '</div><p class="muted text-sm mt-2" data-vol-note style="margin-bottom:0">+1 set sessions don\'t count toward a step up: steps compare sessions at your prescription\'s set count.</p></div>' +
         /* Length sits beside sets, not inside it: one decides how many
            movements, the other how hard each one is, and they combine. */
         '<div class="vol-mode-row mt-4"><div class="field__label mb-2">Length</div><div class="vol-mode-grid" id="len-mode-grid">' +
@@ -5853,6 +5880,23 @@
     return engine.recommendFor(key);
   }
 
+  /* Your answer to this evidence, said as what you did: only a stored
+     "repeat" is a repeat. A slot stepped before `since` existed can still
+     show sessions you already stepped from (review RV1), and calling that a
+     repeat was false. */
+  function answeredText(rec) {
+    var c = rec.decision && rec.decision.choice;
+    return c === "repeat" ? "you chose to repeat" : "you already took a step from these sessions";
+  }
+  /* Why a slot with sessions has no evidence, when they were all at more
+     sets than it prescribes ("+1 set" is a saved preference, review RV4).
+     null when that isn't the reason. */
+  function moreSetsText(rec, rx) {
+    if (!rec.moreSets) return null;
+    return "Repeat: your " + rec.moreSets + (rec.moreSets === 1 ? " session" : " sessions") + " here had more than " +
+      rx.sets + " sets. +1 set sessions don't count toward a step up";
+  }
+
   /* The reason line, and the Step / Repeat buttons when there's a step to
      take and you haven't answered this evidence yet. */
   function reasonHtml(rec, rx, slot) {
@@ -5863,7 +5907,7 @@
     switch (rec.why) {
       case "ready":
         line = "Ready: " + top + " on " + days.join(" and ") + (rec.double && !rec.decision ? ", far past the top both times" : "");
-        if (rec.decision) line += " — you chose to repeat. Your next session asks again.";
+        if (rec.decision) line += " — " + answeredText(rec) + ". Your next session asks again.";
         else if (rec.double) {
           line += " — step up two, to " + landText(rx, rec.steps[1]) + "?";
           asks = [["step2", "Step up two"], ["step", "One step"], REPEAT];
@@ -5885,7 +5929,7 @@
         break;
       case "declining":
         line = "Your totals fell " + rec.evidence.map(function (e) { return e.total; }).join(" → ") + " over your last " + rec.evidence.length + " sessions";
-        if (rec.decision) line += " — you chose to repeat. Your next session asks again.";
+        if (rec.decision) line += " — " + answeredText(rec) + ". Your next session asks again.";
         else { line += " — step back to " + stepText(rec.step) + "?"; asks = [["step", "Step back"], REPEAT]; }
         break;
       case "off-load":
@@ -5903,9 +5947,11 @@
       case "no-standard": line = "This skill names no number to step up from — move on when it feels owned."; break;
       case "no-load": line = "Log the weight you use: a step up needs to know the load, so sessions without one don't count."; break;
       default:
-        line = /^your assessment/.test(stored.why || "")
+        /* Sessions at +1 set come first: after them, "your first session
+           here confirms it" would be false (review RV6). */
+        line = moreSetsText(rec, rx) || (/^your assessment/.test(stored.why || "")
           ? "Unverified: you chose this at setup. Your first session here confirms it."
-          : "Repeat: no session at this prescription yet";
+          : "Repeat: no session at this prescription yet");
     }
     /* Nothing rises inside a recovery block (D3): the evidence stands, the
        offer waits. */
@@ -6296,8 +6342,9 @@
     if (rec.why === "off-load") return rec.decision ? "logged at " + rec.loggedKg + " kg — you chose to keep " + rx.setup.loadKg + " kg"
       : "logged at " + rec.loggedKg + " kg, not " + rx.setup.loadKg + " kg — see Workout";
     if (rec.why === "hold") return "holding at the top — step-ups paused";
-    if (rec.action === "ready") return rec.decision ? "at the top — you chose to repeat" : !rec.step ? "at the top — end of the path" : rec.double ? "ready to step up two — see Workout" : "ready to step up — see Workout";
-    if (rec.action === "reduce") return rec.decision ? "totals falling — you chose to repeat" : "totals falling — see Workout";
+    if (rec.action === "ready") return rec.decision ? "at the top — " + answeredText(rec) : !rec.step ? "at the top — end of the path" : rec.double ? "ready to step up two — see Workout" : "ready to step up — see Workout";
+    if (rec.action === "reduce") return rec.decision ? "totals falling — " + answeredText(rec) : "totals falling — see Workout";
+    if (rec.moreSets) return "0 of " + TD().EVIDENCE_SESSIONS + " at " + topText(rx) + " — " + rec.moreSets + " at +1 set don't count";
     if (rec.why === "no-history" && /^your assessment/.test(rx.why || "")) return "unverified — chosen at setup";
     return rec.atTop + " of " + TD().EVIDENCE_SESSIONS + " at " + topText(rx);
   }

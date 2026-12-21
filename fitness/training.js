@@ -27,8 +27,9 @@
      you choose — it is never applied for you.
 
    SHAPES
-     rx       { exerciseId, setup, sets, range: [lo, hi], unit, acceptedAt, why,
-                hold, custom: { sets, range, unit } }   — setup.grip absent is palms
+     rx       { exerciseId, setup, sets, range: [lo, hi], unit, acceptedAt, since,
+                why, hold, custom: { sets, range, unit } }   — setup.grip absent
+                is palms; `since` is when the prescription began (comparable)
      session  { id, dayKey, dateISO, exercises: [{ key, rx, sets: [{ reps, weight }],
                 difficulty, skipped, flag }] }   — `reps` holds seconds for a hold
      exposure { sessionId, day, at, rx, values, weights, total, effort, flagged, skipped }
@@ -140,6 +141,25 @@
     return e.values.every(function (v, i) { return !(v > 0) || e.weights[i] === kg; });
   }
 
+  /* Done since the prescription started. `rx.since` is stamped only by a
+     step (up, back, two, or into a branch move) and never by a goal, grip,
+     hold or range change, which rewrite `acceptedAt` for sync. A choice in
+     Change exercise or Skills doesn't set it either: sessions at a movement
+     you pick still show you can do it. Without it, a step back to a rung you
+     trained before counted that rung's old sessions again: one new session
+     re-earned the step up you had just undone (review RV1). `e.at` is when
+     the session was saved, not its training day, so a backdated session
+     logged after the step still counts. An rx without `since` has no limit. */
+  function sinceStart(e, rx) { return !(rx.since && e.at && e.at < rx.since); }
+
+  /* Done as rx prescribes, apart from the set count: the same exercise,
+     unit and setup, not flagged, skipped or inside a recovery block, and
+     since the prescription started. */
+  function sameRx(e, rx) {
+    return e.rx && !e.flagged && !e.skipped && !e.recovery && !noLoad(e.rx) &&
+           e.rx.unit === rx.unit && sameWork(e.rx.setup, rx.setup) && sinceStart(e, rx);
+  }
+
   /* Comparable: the same exercise, unit, setup and set count, done as
      prescribed — not flagged, not skipped, and at a known load that every
      performed set was lifted at. A session without rx is unknown evidence
@@ -156,9 +176,7 @@
      leaves the count unchanged, so the set count alone can't exclude it. */
   function comparable(sessions, rx) {
     return exposures(sessions, rx.exerciseId).filter(function (e) {
-      return e.rx && !e.flagged && !e.skipped && !e.recovery && !noLoad(e.rx) &&
-             e.rx.unit === rx.unit && e.rx.sets === rx.sets &&
-             sameWork(e.rx.setup, rx.setup) && atLoad(e);
+      return sameRx(e, rx) && e.rx.sets === rx.sets && atLoad(e);
     });
   }
 
@@ -417,7 +435,9 @@
        why       ready · declining · no-load (a loaded rx with no weight
                  logged yet) · off-load (the latest session was lifted at
                  another weight, `loggedKg`; key and evidence are that
-                 session) · no-history · one-session · same-day ·
+                 session) · no-history (with moreSets: how many sessions
+                 were done as rx but at more sets, so not evidence) ·
+                 one-session · same-day ·
                  below-top (with belowSet, a 0-based index, and hi) · effort ·
                  no-standard (a skill whose text names no number) · hold
                  (ready, but rx.hold pauses step-ups: no step, no options;
@@ -474,7 +494,16 @@
       out.decision = (o.decisions && o.decisions[out.key]) || null;
       return out;
     }
-    else if (!hist.length) out.why = "no-history";
+    else if (!hist.length) {
+      /* Sessions done as rx but with more sets — "+1 set" mode, a saved
+         preference — are a different prescription and never evidence. Count
+         them, so the card can say why they don't count instead of claiming
+         there was no session (review RV4). */
+      out.why = "no-history";
+      out.moreSets = exposures(sessions, rx.exerciseId).filter(function (e) {
+        return sameRx(e, rx) && e.rx.sets > rx.sets;
+      }).length;
+    }
     else if (hi == null) out.why = "no-standard";
     else if (below(latest) >= 0) { out.why = "below-top"; out.hi = hi; out.belowSet = below(latest); }
     else if (out.atTop < N) out.why = "one-session";

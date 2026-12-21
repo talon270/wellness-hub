@@ -351,6 +351,23 @@ sessions still show in your history, but the session log reads their rating as
 first workout after the upgrade shows one card saying all of this, once per
 device.
 
+**A step starts its evidence again, and +1 set sessions never count.** A step
+stamps the moment it was taken, and only sessions saved after it are evidence.
+Before this, a step back to a rung you had trained counted that rung's old
+sessions again: with incline push-ups at 12/12/12 on 1 and 3 Oct, a step up to
+table height, three falling sessions there and a step back, one new session
+re-earned the same step up, and the card called your earlier step "you chose to
+repeat". Stepping up again offered a step back after one session, because the
+range-bottom 6/6/6 a new step starts at "fell" from the old 9/9/9. A goal, grip,
+hold or range change doesn't restart the evidence, and neither does *Change
+exercise*: a movement you pick keeps the sessions that show you can do it.
+Slots stepped before 2026-11-14 have no stamp, so they keep the old behaviour
+until their next step. Separately, *+1 set* under *Adjust workout* is a saved
+preference, and a 4-set session is a different prescription from your 3 sets,
+so four sessions at 4 × 12 earn nothing. The card now says "your 4 sessions
+here had more than 3 sets" instead of "no session at this prescription yet",
+and the Sets picker says so where you choose it.
+
 **The program follows the equipment you have.** The default profile owns no
 pull-up bar and still got Dead Hang, so a beginner's pull day was Dead Hang,
 Glute Bridge and Plank — no pulling at all. Without a bar the row now carries
